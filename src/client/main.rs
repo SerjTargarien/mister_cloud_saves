@@ -806,7 +806,46 @@ async fn keep_conflict_copy(existing: &PathBuf, new_data: &[u8], save_folder: &s
     }
     match tokio::fs::write(&copy, &old_data).await {
         Ok(_) => println!("Kept the replaced local save as {:?}", copy),
-        Err(e) => println!("Failed to keep a copy of {:?}: {:?}", existing, e),
+        Err(e) => {
+            println!("Failed to keep a copy of {:?}: {:?}", existing, e);
+            return;
+        }
+    }
+
+    prune_conflict_copies(&dir, &name, CONFLICT_COPIES_KEPT).await;
+}
+
+/// How many conflict copies to keep per save (newest first).
+const CONFLICT_COPIES_KEPT: usize = 5;
+
+/// Deletes all but the newest `keep` copies named "<name>.<unix time>" in `dir`.
+async fn prune_conflict_copies(dir: &PathBuf, name: &str, keep: usize) {
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let prefix = format!("{}.", name);
+    let mut copies: Vec<(u64, PathBuf)> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if let Some(stamp) = file_name.strip_prefix(&prefix) {
+            if let Ok(stamp) = stamp.parse::<u64>() {
+                copies.push((stamp, entry.path()));
+            }
+        }
+    }
+    for (_, path) in conflict_copies_to_delete(copies, keep) {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
+/// The copies to delete so that only the `keep` newest remain.
+fn conflict_copies_to_delete(mut copies: Vec<(u64, PathBuf)>, keep: usize) -> Vec<(u64, PathBuf)> {
+    copies.sort_by(|a, b| b.0.cmp(&a.0));
+    if copies.len() > keep {
+        copies.split_off(keep)
+    } else {
+        Vec::new()
     }
 }
 
