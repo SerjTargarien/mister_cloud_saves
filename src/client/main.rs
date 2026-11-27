@@ -747,6 +747,43 @@ fn queue_download(
     download_tasks.push(req);
 }
 
+/// Copies an existing local save to /media/fat/cloud_saves/conflicts/<folder>/<core>/
+/// before a download overwrites it with different content, named
+/// "<name>.<unix time>". That folder is not synced or watched. Failures are
+/// logged and never block the download.
+async fn keep_conflict_copy(existing: &PathBuf, new_data: &[u8], save_folder: &str, core: &str) {
+    let old_data = match tokio::fs::read(existing).await {
+        Ok(data) => data,
+        Err(_) => return, // nothing there yet
+    };
+    if old_data == new_data {
+        return;
+    }
+
+    let name = match existing.file_name() {
+        Some(n) => n.to_string_lossy().to_string(),
+        None => return,
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let dir = PathBuf::from("/media/fat/cloud_saves/conflicts")
+        .join(save_folder)
+        .join(core);
+    let copy = dir.join(format!("{}.{}", name, stamp));
+
+    if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+        println!("Failed to create conflict folder {:?}: {:?}", dir, e);
+        return;
+    }
+    match tokio::fs::write(&copy, &old_data).await {
+        Ok(_) => println!("Kept the replaced local save as {:?}", copy),
+        Err(e) => println!("Failed to keep a copy of {:?}: {:?}", existing, e),
+    }
+}
+
 async fn fetch_save_file(
     request: &FetchSaveRequest,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -793,6 +830,11 @@ async fn fetch_save_file(
                 let temp_save_path = temp_dir.join(request.name.clone());
 
                 tokio::fs::write(&temp_save_path, &decompressed_data).await?;
+
+                // Never lose a local save silently: if a different local file is
+                // about to be replaced, keep a copy outside the synced folders.
+                keep_conflict_copy(&final_save_path, &decompressed_data, save_folder, &request.core)
+                    .await;
 
                 // Move temp file to final location
                 tokio::fs::rename(&temp_save_path, &final_save_path).await?;
