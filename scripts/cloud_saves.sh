@@ -449,19 +449,96 @@ def stop_client_process():
         pass
 
 
+def ask_server_url():
+    """
+    Prompts for a server URL until its /health check answers 200.
+
+    :return: Server URL without a trailing slash
+    """
+
+    while True:
+        url = input("Enter the new server URL: ").strip().rstrip("/")
+        if url and is_valid_url(url):
+            return url
+        print("Invalid URL, please ensure the server is reachable.")
+
+
+def user_exists_on(server_url, user_id):
+    """
+    Checks whether a server already has a user ID, by asking for a save that
+    cannot exist: the server answers "User directory not found" only when the
+    user itself is unknown.
+
+    :return: True if the user ID exists on that server
+    """
+
+    try:
+        response = requests.post(
+            f"{server_url}/fetch_save",
+            json={
+                "user_id": user_id,
+                "core": "_",
+                "name": "_",
+                "save_type": "GameSave",
+                "modified_index": 0,
+            },
+            timeout=30,
+        )
+    except requests.RequestException:
+        return False
+    return "User directory not found" not in response.text
+
+
+def start_client():
+    """
+    Starts the client again through its launcher (it detaches by itself).
+    """
+
+    launcher = os.path.join(CLIENT_DIR, "cloud_saves_launcher.sh")
+    if os.path.isfile(launcher):
+        subprocess.run([launcher], check=False)
+
+
 def change_server():
     """
     Changes the server URL in the configuration file.
+
+    Keeps the existing user ID when the new server knows it (for example the
+    same server under a new address or secret path), so the saves stay
+    linked. A new user ID is only created after an explicit yes. The old
+    configuration is replaced only once the new one is complete.
     """
 
     stop_client_process()
 
+    old_user_id = None
     if is_config_existing():
-        config_path = os.path.join(MISTER_PATH, "cloud_saves.ini")
-        os.remove(config_path)
+        old_user_id = read_config().get("User", "user_id", fallback=None)
 
-    server_url = get_server_url()
-    user_id = get_user_id(server_url)
+    server_url = ask_server_url()
+
+    user_id = None
+    if old_user_id and user_exists_on(server_url, old_user_id):
+        print(f"Keeping your user ID {old_user_id[:8]}... (this server has it).")
+        user_id = old_user_id
+    else:
+        if old_user_id:
+            print(f"This server does not know your user ID {old_user_id[:8]}...")
+        answer = input(
+            "Create a NEW user ID on this server? It starts without your saves. (y/N): "
+        ).strip().lower()
+        if answer != "y":
+            print("Server not changed.")
+            start_client()
+            return
+
+        response = requests.get(f"{server_url}/generate_user_id", timeout=30)
+        if response.status_code != 200:
+            print("Error generating user ID. Server not changed.")
+            start_client()
+            return
+        user_id = response.text.strip()
+
     create_config(user_id, server_url)
 
     run_initial_sync()
