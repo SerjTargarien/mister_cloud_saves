@@ -26,6 +26,17 @@ fn valid_user_id(user_id: &str) -> bool {
     Uuid::parse_str(user_id).map_or(false, |u| u.to_string() == user_id)
 }
 
+/// True when `incoming` would replace a newer stored version: a lower change
+/// counter, or the same counter with different content. Identical
+/// re-uploads and entries of another save type are never stale.
+fn is_stale_upload(stored: &SaveFile, incoming: &SaveFile) -> bool {
+    if stored.save_type != incoming.save_type {
+        return false;
+    }
+    incoming.modified_index < stored.modified_index
+        || (incoming.modified_index == stored.modified_index && incoming.hash != stored.hash)
+}
+
 /// One path component (a core folder or a save file name). These come from the
 /// request and are joined into a filesystem path, so they must not be able to
 /// leave their folder.
@@ -73,11 +84,7 @@ async fn upload_save(
     // the server's version at its next sync (keeping its own copy in
     // cloud_saves/conflicts). Re-uploading identical content is fine.
     if let Some(stored) = db.get_user_save(user_id, &_save_file.core, &_save_file.name) {
-        let same_type = stored.save_type == _save_file.save_type;
-        let older = _save_file.modified_index < stored.modified_index;
-        let diverged =
-            _save_file.modified_index == stored.modified_index && _save_file.hash != stored.hash;
-        if same_type && (older || diverged) {
+        if is_stale_upload(&stored, &_save_file) {
             println!(
                 "Rejected stale upload of {}/{} for {} (index {} vs stored {})",
                 _save_file.core,
@@ -247,4 +254,51 @@ fn rocket() -> _ {
             health
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn save(index: u64, hash: u64, save_type: SaveFileType) -> SaveFile {
+        SaveFile {
+            name: "Game.sav".into(),
+            save_type,
+            core: "SNES".into(),
+            hash,
+            modified_index: index,
+            user_id: "u".into(),
+            data: None,
+        }
+    }
+
+    #[test]
+    fn stale_uploads() {
+        let stored = save(3, 111, SaveFileType::GameSave);
+        assert!(is_stale_upload(&stored, &save(2, 222, SaveFileType::GameSave)), "older");
+        assert!(is_stale_upload(&stored, &save(3, 222, SaveFileType::GameSave)), "diverged");
+        assert!(!is_stale_upload(&stored, &save(3, 111, SaveFileType::GameSave)), "identical re-upload");
+        assert!(!is_stale_upload(&stored, &save(4, 222, SaveFileType::GameSave)), "newer");
+        assert!(!is_stale_upload(&stored, &save(0, 222, SaveFileType::SaveState)), "other type");
+    }
+
+    #[test]
+    fn user_ids() {
+        assert!(valid_user_id("f3a93b24-16c7-4874-82ea-926022713e0a"));
+        assert!(!valid_user_id("F3A93B24-16C7-4874-82EA-926022713E0A"), "only the lowercase form");
+        assert!(!valid_user_id("f3a93b2416c7487482ea926022713e0a"), "only the hyphenated form");
+        assert!(!valid_user_id("../f3a93b24-16c7-4874-82ea-926022713e0a"));
+        assert!(!valid_user_id(""));
+    }
+
+    #[test]
+    fn path_components() {
+        for ok in ["SNES", "nvram", "Final Fantasy VI (TWUE 3.07).sav", "Game_1.ss", "x"] {
+            assert!(valid_component(ok), "{ok}");
+        }
+        let long = "a".repeat(256);
+        for bad in ["", ".", "..", "../etc", "a/b", "a\b", "nul\0byte", long.as_str()] {
+            assert!(!valid_component(bad), "{bad:?}");
+        }
+    }
 }

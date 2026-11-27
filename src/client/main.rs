@@ -1165,3 +1165,75 @@ fn update_save_files_from(
     // Remove entries no longer present
     existing_map.retain(|k, _| new_saves.contains_key(k));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn save(core: &str, name: &str, index: u64, hash: u64) -> SaveFile {
+        SaveFile {
+            name: name.into(),
+            save_type: SaveFileType::GameSave,
+            core: core.into(),
+            hash,
+            modified_index: index,
+            user_id: "u".into(),
+            data: None,
+        }
+    }
+
+    fn map(entries: &[(&str, &str, u64, u64)]) -> HashMap<String, SaveFile> {
+        entries
+            .iter()
+            .map(|(c, n, i, h)| (format!("{}/{}", c, n), save(c, n, *i, *h)))
+            .collect()
+    }
+
+    #[test]
+    fn case_variant_with_exact_local_match_is_ignored() {
+        // The 27 Nov 2026 case: local NGPC/X, server has NGPC/X and a stale ngpc/X.
+        let local = map(&[("NGPC", "X.sav", 1, 10)]);
+        let remote = map(&[("NGPC", "X.sav", 1, 10), ("ngpc", "X.sav", 2, 99)]);
+        let kept = without_case_variants(&local, &remote);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept["NGPC/X.sav"].hash, 10, "the exact spelling wins, the stale one is dropped");
+    }
+
+    #[test]
+    fn case_variant_without_exact_match_is_filed_under_local_spelling() {
+        // Local folder NGPC, server only knows ngpc (e.g. from another MiSTer).
+        let local = map(&[("NGPC", "X.sav", 0, 10)]);
+        let remote = map(&[("ngpc", "X.sav", 4, 99)]);
+        let kept = without_case_variants(&local, &remote);
+        assert_eq!(kept.len(), 1);
+        let entry = &kept["NGPC/X.sav"];
+        assert_eq!(entry.hash, 99, "compared with the local file, not downloaded next to it");
+        assert_eq!(entry.core, "ngpc", "downloads still use the server's own path");
+    }
+
+    #[test]
+    fn remote_only_case_variants_keep_the_newest() {
+        let local = map(&[]);
+        let remote = map(&[("ngpc", "X.sav", 2, 1), ("NGPC", "X.sav", 5, 2)]);
+        let kept = without_case_variants(&local, &remote);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept["NGPC/X.sav"].modified_index, 5);
+    }
+
+    #[test]
+    fn distinct_saves_are_untouched() {
+        let local = map(&[("SNES", "A.sav", 0, 1)]);
+        let remote = map(&[("SNES", "A.sav", 0, 1), ("SNES", "B.sav", 0, 2), ("GBA", "A.sav", 0, 3)]);
+        assert_eq!(without_case_variants(&local, &remote).len(), 3);
+    }
+
+    #[test]
+    fn conflict_copies_keep_the_newest() {
+        let copies: Vec<(u64, PathBuf)> =
+            (1..=7).map(|s| (s, PathBuf::from(format!("X.sav.{}", s)))).collect();
+        let mut deleted: Vec<u64> = conflict_copies_to_delete(copies, 5).into_iter().map(|c| c.0).collect();
+        deleted.sort();
+        assert_eq!(deleted, vec![1, 2]);
+        assert!(conflict_copies_to_delete(vec![(1, PathBuf::from("a"))], 5).is_empty());
+    }
+}
