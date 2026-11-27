@@ -17,6 +17,9 @@
 
 # You can download the latest version of this tool from:
 # https://github.com/bleach86/mister_cloud_saves
+#
+# This is a fork with sync fixes, updated from its own repository:
+# https://github.com/SerjTargarien/mister_cloud_saves
 
 
 import os
@@ -29,17 +32,21 @@ import time
 import hashlib
 import requests  # type: ignore
 
-DEFAULT_SERVER_URL = "https://mister-cloud-saves.tuxprint.com"
-GH_REPO_API_URL = (
-    "https://api.github.com/repos/bleach86/mister_cloud_saves/releases/latest"
-)
+# This fork updates itself only from its own repository: the menu script,
+# the launcher and the client release all come from REPO, and only when you
+# run Install or Update yourself.
+REPO = "SerjTargarien/mister_cloud_saves"
+GH_REPO_API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 
-RAW_URL_BASE = "https://raw.githubusercontent.com/bleach86/mister_cloud_saves"
+RAW_URL_BASE = f"https://raw.githubusercontent.com/{REPO}"
 SCRIPT_RAW_URL = f"{RAW_URL_BASE}/refs/heads/main/scripts/cloud_saves.sh"
-UPDATE_DB_RAW_URL = (
-    f"{RAW_URL_BASE}_update_db/refs/heads/main/mister_cloud_saves_db.json"
-)
 LAUNCHER_SCRIPT_URL = f"{RAW_URL_BASE}/refs/heads/main/scripts/cloud_saves_launcher.sh"
+
+# Automatic updates through update_all (a [mister_cloud_saves] entry in
+# downloader.ini) are off: that database belongs to the original project and
+# would install its client at the next boot. Set this to a database URL you
+# control to turn them back on.
+UPDATE_DB_RAW_URL = ""
 MISTER_PATH = "/media/fat"
 CLIENT_DIR = os.path.join(MISTER_PATH, "cloud_saves")
 MISTER_LINUX_DIR = os.path.join(MISTER_PATH, "linux/")
@@ -76,13 +83,11 @@ def get_server_url():
         config = read_config()
         return config.get("Server", "server_url")
 
+    # No default server: saves only go to a server you name explicitly.
     while True:
-        print("The default server URL is:", DEFAULT_SERVER_URL)
-        user_input = input("Enter server URL or press Enter to use default: ").strip()
+        user_input = input("Enter your server URL: ").strip().rstrip("/")
 
-        if user_input == "":
-            return DEFAULT_SERVER_URL
-        if is_valid_url(user_input):
+        if user_input and is_valid_url(user_input):
             return user_input
 
         print("Invalid URL, please ensure the server is reachable.")
@@ -175,7 +180,8 @@ def get_tag_and_latest_release_url():
             if asset.get("name") == "client.tar.xz":
                 return (asset.get("browser_download_url"), tag_name)
 
-    print("Error fetching latest release info")
+    print(f"Error fetching latest release info from {REPO}")
+    print("(a release with a client.tar.xz asset is needed; tag vX.Y.Z to build one)")
     sys.exit(1)
 
 
@@ -411,6 +417,12 @@ def add_to_updater_if_needed():
     """
     Adds Mister Cloud Saves database update to downloader.ini if not already present.
     """
+
+    if not UPDATE_DB_RAW_URL:
+        # Automatic updates are off; also drop an entry left by the original
+        # project's installer, so update_all cannot replace this client.
+        remove_from_updater()
+        return
 
     lines, newline, trailing = read_downloader_lines()
     if any(line.strip().lower() == DOWNLOADER_SECTION for line in lines):
