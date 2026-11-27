@@ -964,6 +964,11 @@ async fn upload_file(
         Ok(resp) => {
             if resp.status().is_success() {
                 //println!("Successfully uploaded save file {:?}", full_path);
+            } else if resp.status() == reqwest::StatusCode::CONFLICT {
+                println!(
+                    "Server has a newer version of {:?}; it is downloaded at the next sync and this copy is kept in /media/fat/cloud_saves/conflicts",
+                    full_path
+                );
             } else {
                 println!(
                     "Failed to upload save file {:?}: HTTP {}",

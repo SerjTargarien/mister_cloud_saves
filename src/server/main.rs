@@ -45,6 +45,28 @@ async fn upload_save(
         }
     };
 
+    // Refuse an upload that would replace a newer version with an older one,
+    // e.g. a second MiSTer that saved before it synced. The client then gets
+    // the server's version at its next sync (keeping its own copy in
+    // cloud_saves/conflicts). Re-uploading identical content is fine.
+    if let Some(stored) = db.get_user_save(user_id, &_save_file.core, &_save_file.name) {
+        let same_type = stored.save_type == _save_file.save_type;
+        let older = _save_file.modified_index < stored.modified_index;
+        let diverged =
+            _save_file.modified_index == stored.modified_index && _save_file.hash != stored.hash;
+        if same_type && (older || diverged) {
+            println!(
+                "Rejected stale upload of {}/{} for {} (index {} vs stored {})",
+                _save_file.core,
+                _save_file.name,
+                user_id,
+                _save_file.modified_index,
+                stored.modified_index
+            );
+            return Status::Conflict;
+        }
+    }
+
     let saves_dir = user_dir.join(saves_folder);
     let core_path = saves_dir.join(&_save_file.core);
 
