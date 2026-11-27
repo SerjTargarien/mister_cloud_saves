@@ -352,16 +352,59 @@ def update_user_scripts_remove():
                     file.write(line)
 
 
-def get_downloader_ini():
-    """
-    Reads the downloader.ini file
+DOWNLOADER_INI = os.path.join(MISTER_PATH, "downloader.ini")
+DOWNLOADER_SECTION = "[mister_cloud_saves]"
 
-    :return: ConfigParser object with loaded downloader config
+# downloader.ini belongs to update_all/downloader and to the user. It is edited
+# as plain text, touching only our own section, so comments, key case, blank
+# lines and the order of the other sections stay exactly as they were.
+# (configparser would rewrite the whole file and drop all comments.)
+
+
+def read_downloader_lines():
+    """
+    Reads downloader.ini as lines, remembering its line-ending style.
+
+    :return: (lines without line endings, newline string, ends with a newline)
     """
 
-    config = configparser.ConfigParser()
-    config.read(os.path.join(MISTER_PATH, "downloader.ini"))
-    return config
+    if not os.path.isfile(DOWNLOADER_INI):
+        return [], "\n", True
+    with open(DOWNLOADER_INI, "r", encoding="utf-8", newline="") as file:
+        text = file.read()
+    newline = "\r\n" if "\r\n" in text else "\n"
+    return text.splitlines(), newline, text.endswith("\n")
+
+
+def write_downloader_lines(lines, newline, trailing):
+    """
+    Writes downloader.ini back in its original line-ending style, keeping a
+    .bak copy of the previous version.
+    """
+
+    if os.path.isfile(DOWNLOADER_INI):
+        shutil.copy2(DOWNLOADER_INI, DOWNLOADER_INI + ".cloud_saves.bak")
+    text = newline.join(lines) + (newline if trailing else "")
+    with open(DOWNLOADER_INI, "w", encoding="utf-8", newline="") as file:
+        file.write(text)
+
+
+def without_our_section(lines):
+    """
+    :return: (lines without the [mister_cloud_saves] section, whether it was found)
+    """
+
+    out, skipping, found = [], False, False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            skipping = stripped.lower() == DOWNLOADER_SECTION
+            found = found or skipping
+        if not skipping:
+            out.append(line)
+    while out and out[-1].strip() == "":
+        out.pop()
+    return out, found
 
 
 def add_to_updater_if_needed():
@@ -369,20 +412,17 @@ def add_to_updater_if_needed():
     Adds Mister Cloud Saves database update to downloader.ini if not already present.
     """
 
-    config = get_downloader_ini()
+    lines, newline, trailing = read_downloader_lines()
+    if any(line.strip().lower() == DOWNLOADER_SECTION for line in lines):
+        return
 
-    if "mister_cloud_saves" not in config.sections():
-        print("Adding Mister Cloud Saves database update to downloader.ini...")
-
-        config["mister_cloud_saves"] = {}
-        config["mister_cloud_saves"]["db_url"] = UPDATE_DB_RAW_URL
-
-        with open(
-            os.path.join(MISTER_PATH, "downloader.ini"),
-            "w",
-            encoding="utf-8",
-        ) as configfile:
-            config.write(configfile)
+    print("Adding Mister Cloud Saves database update to downloader.ini...")
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    if lines:
+        lines.append("")
+    lines += [DOWNLOADER_SECTION, f"db_url = {UPDATE_DB_RAW_URL}"]
+    write_downloader_lines(lines, newline, trailing)
 
 
 def remove_from_updater():
@@ -390,19 +430,11 @@ def remove_from_updater():
     Removes Mister Cloud Saves database update from downloader.ini if present.
     """
 
-    config = get_downloader_ini()
-
-    if "mister_cloud_saves" in config.sections():
+    lines, newline, trailing = read_downloader_lines()
+    lines, found = without_our_section(lines)
+    if found:
         print("Removing Mister Cloud Saves database update from downloader.ini...")
-
-        config.remove_section("mister_cloud_saves")
-
-        with open(
-            os.path.join(MISTER_PATH, "downloader.ini"),
-            "w",
-            encoding="utf-8",
-        ) as configfile:
-            config.write(configfile)
+        write_downloader_lines(lines, newline, trailing)
 
 
 def create_updates_dir_if_needed():
