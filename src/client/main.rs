@@ -464,6 +464,70 @@ async fn sync_saves() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
+/// The MiSTer SD card (exFAT) ignores case, the server does not. If the server
+/// holds the same save under two spellings (e.g. `ngpc/X.sav` and `NGPC/X.sav`,
+/// left by a core that renamed its folder), both point at ONE file here, and
+/// downloading the "missing" spelling would overwrite the local save on every
+/// sync. So keep exactly one remote entry per case-insensitive key:
+/// - the remote spelling that matches the local file exactly, if there is one;
+/// - otherwise the remote spelling with the highest modified_index (ties: the
+///   first in sort order). If a local file exists, that entry is filed under
+///   the local spelling, so it is compared with the local file instead of being
+///   downloaded next to it. Downloads still use the entry's own core/name, which
+///   lands on the same file on a case-insensitive SD card.
+fn without_case_variants(
+    local_saves: &HashMap<String, SaveFile>,
+    remote_saves: &HashMap<String, SaveFile>,
+) -> HashMap<String, SaveFile> {
+    let local_by_lower: HashMap<String, &String> =
+        local_saves.keys().map(|k| (k.to_lowercase(), k)).collect();
+
+    let mut remote_by_lower: HashMap<String, Vec<&String>> = HashMap::new();
+    for key in remote_saves.keys() {
+        remote_by_lower.entry(key.to_lowercase()).or_default().push(key);
+    }
+
+    let mut kept: HashMap<String, SaveFile> = HashMap::new();
+    for (lower, mut keys) in remote_by_lower {
+        keys.sort();
+        let local_key = local_by_lower.get(&lower).copied();
+
+        let chosen: &String = local_key
+            .and_then(|lk| keys.iter().find(|k| **k == lk).copied())
+            .unwrap_or_else(|| {
+                let best = keys
+                    .iter()
+                    .map(|k| remote_saves[*k].modified_index)
+                    .max()
+                    .unwrap_or(0);
+                keys.iter()
+                    .find(|k| remote_saves[**k].modified_index == best)
+                    .copied()
+                    .unwrap_or(keys[0])
+            });
+
+        let file_under = local_key.unwrap_or(chosen);
+        kept.insert(file_under.clone(), remote_saves[chosen].clone());
+
+        for key in &keys {
+            if *key != chosen {
+                println!(
+                    "Ignoring server entry {} (same file as {} on this case-insensitive SD card)",
+                    key, file_under
+                );
+            }
+        }
+        if chosen != file_under {
+            println!(
+                "Server entry {} is compared with local {} (same file, different case)",
+                chosen, file_under
+            );
+        }
+    }
+
+    kept
+}
+
 async fn process_category(
     save_type: SaveFileType,
     local_saves: &mut HashMap<String, SaveFile>,
@@ -475,6 +539,8 @@ async fn process_category(
     user_id: String,
 ) {
     let mut conflict_state = ConflictAction::AskUser;
+
+    let remote_saves = &without_case_variants(local_saves, remote_saves);
 
     let all_keys: HashSet<String> = local_saves
         .keys()
