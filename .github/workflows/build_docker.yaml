@@ -17,6 +17,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v3
+      # Image names must be lowercase; the owner name may not be (forks).
+      - name: Lowercase image owner
+        run: echo "IMAGE_OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
@@ -35,4 +38,4 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ghcr.io/${{ github.repository_owner }}/mister-cloud-saves:latest,ghcr.io/${{ github.repository_owner }}/mister-cloud-saves:${{ github.ref_name }}
+          tags: ghcr.io/${{ env.IMAGE_OWNER }}/mister-cloud-saves:latest,ghcr.io/${{ env.IMAGE_OWNER }}/mister-cloud-saves:${{ github.ref_name }}
