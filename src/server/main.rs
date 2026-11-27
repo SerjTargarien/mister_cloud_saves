@@ -297,7 +297,7 @@ mod tests {
             assert!(valid_component(ok), "{ok}");
         }
         let long = "a".repeat(256);
-        for bad in ["", ".", "..", "../etc", "a/b", "a\b", "nul\0byte", long.as_str()] {
+        for bad in ["", ".", "..", "../etc", "a/b", r"a\b", "nul\0byte", long.as_str()] {
             assert!(!valid_component(bad), "{bad:?}");
         }
     }
