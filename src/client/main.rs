@@ -228,6 +228,22 @@ pub async fn handle_file_event(save_type: SaveFileType, path: PathBuf) {
 
     let save_key = format!("{}/{}", core_name, save_name);
 
+    // A file the sync has just downloaded (or rewritten with the same bytes)
+    // triggers a create/modify event too. Its content is already what the save
+    // map records, so uploading it again would only waste a request.
+    let known = match save_type {
+        SaveFileType::GameSave => &save_map.game_saves,
+        SaveFileType::SaveState => &save_map.save_states,
+        SaveFileType::NvRam => &save_map.nv_ram,
+        SaveFileType::CoreWatch => return,
+    };
+    if known
+        .get(&save_key)
+        .map_or(false, |s| hashes_equal(s.hash, file_hash))
+    {
+        return;
+    }
+
     let modified_index: u64 = match save_type {
         SaveFileType::GameSave => insert_save_data(
             &mut save_map.game_saves,
