@@ -278,7 +278,7 @@ pub async fn handle_file_event(save_type: SaveFileType, path: PathBuf) {
     let server_url = SERVER_URL.lock().await.clone();
     let user_id = USER_ID.lock().await.clone();
 
-    upload_file(
+    let stored = upload_file(
         path,
         save_type,
         modified_index,
@@ -287,6 +287,16 @@ pub async fn handle_file_event(save_type: SaveFileType, path: PathBuf) {
         user_id,
     )
     .await;
+
+    // Only record the new change counter once the server has the change. If
+    // the server refused it (409: it has a newer version) or the upload
+    // failed, keep the old map entry: the next sync sees the changed file,
+    // compares it with the server again and resolves it there. Recording it
+    // anyway would let the next save in this session carry a counter high
+    // enough to replace the other device's newer version.
+    if !stored {
+        return;
+    }
 
     let json_data = match serde_json::to_vec(&save_map) {
         Ok(data) => data,
@@ -867,6 +877,7 @@ async fn fetch_save_file(
     }
 }
 
+/// Uploads one save. Returns true only when the server stored it.
 async fn upload_file(
     path: PathBuf,
     save_type: SaveFileType,
@@ -874,14 +885,14 @@ async fn upload_file(
     data: Option<&[u8]>,
     server_url: String,
     user_id: String,
-) {
+) -> bool {
     let base_dir = match save_type {
         SaveFileType::GameSave => PathBuf::from("/media/fat/saves"),
         SaveFileType::SaveState => PathBuf::from("/media/fat/savestates"),
         SaveFileType::NvRam => PathBuf::from("/media/fat/config"),
         _ => {
             println!("Unsupported save type for upload: {:?}", save_type);
-            return;
+            return false;
         }
     };
 
@@ -897,7 +908,7 @@ async fn upload_file(
             Ok(bytes) => bytes,
             Err(e) => {
                 println!("Failed to read file {:?}: {:?}", full_path, e);
-                return;
+                return false;
             }
         },
     };
@@ -906,7 +917,7 @@ async fn upload_file(
 
     if let Err(e) = zencode.write_all(&data) {
         println!("Failed to compress file upload {:?}: {:?}", full_path, e);
-        return;
+        return false;
     }
 
     let compressed_data = match zencode.finish() {
@@ -916,7 +927,7 @@ async fn upload_file(
                 "Failed to finish compression for file {:?}: {:?}",
                 full_path, e
             );
-            return;
+            return false;
         }
     };
 
@@ -924,7 +935,7 @@ async fn upload_file(
         Some(name) => name.to_string_lossy().to_string(),
         None => {
             println!("Failed to get file name for {:?}", full_path);
-            return;
+            return false;
         }
     };
 
@@ -932,7 +943,7 @@ async fn upload_file(
         Some(core_name) => core_name.to_string_lossy().to_string(),
         None => {
             println!("Failed to get core name for {:?}", full_path);
-            return;
+            return false;
         }
     };
 
@@ -940,7 +951,7 @@ async fn upload_file(
         Ok(hash) => hash,
         Err(e) => {
             println!("Failed to hash file upload {:?}: {:?}", full_path, e);
-            return;
+            return false;
         }
     };
 
@@ -963,7 +974,7 @@ async fn upload_file(
     {
         Ok(resp) => {
             if resp.status().is_success() {
-                //println!("Successfully uploaded save file {:?}", full_path);
+                return true;
             } else if resp.status() == reqwest::StatusCode::CONFLICT {
                 println!(
                     "Server has a newer version of {:?}; it is downloaded at the next sync and this copy is kept in /media/fat/cloud_saves/conflicts",
@@ -981,6 +992,7 @@ async fn upload_file(
             println!("Failed to upload save file {:?}: {:?}", full_path, e);
         }
     }
+    false
 }
 
 pub async fn update_save_map() {
